@@ -19,8 +19,10 @@ import {
   X,
   ChevronRight,
   Info,
-  Search
+  Search,
+  Download
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -95,6 +97,10 @@ export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' | 'info' } | null>(null);
   const [modal, setModal] = useState<{ title: string; msg: string; onConfirm: () => void } | null>(null);
+  
+  // Admin Filters
+  const [adminFilterDate, setAdminFilterDate] = useState(getTodayStr());
+  const [adminFilterEmployeeId, setAdminFilterEmployeeId] = useState('all');
 
   // Attendance data for current user
   const { records, saveRecords } = useAttendance(user?.id || null);
@@ -190,6 +196,53 @@ export default function App() {
 
   const stats = useMemo(() => getStats(records), [records]);
 
+  const filteredAttendance = useMemo(() => {
+    const dateToFilter = adminFilterDate;
+    const empIdToFilter = adminFilterEmployeeId;
+    
+    return EMPLOYEES
+      .filter(emp => empIdToFilter === 'all' || emp.id === empIdToFilter)
+      .map(emp => {
+        const raw = localStorage.getItem(STORAGE_KEY_PREFIX + emp.id);
+        let targetRec: AttendanceRecord | null = null;
+        if (raw) {
+          try {
+            const records: AttendanceRecord[] = JSON.parse(raw);
+            targetRec = records.find(r => r.date === dateToFilter) || null;
+          } catch (e) {
+            targetRec = null;
+          }
+        }
+        return {
+          employee: emp,
+          record: targetRec
+        };
+      });
+  }, [currentTime, adminFilterDate, adminFilterEmployeeId]);
+
+  const handleExportExcel = () => {
+    const dateLabel = formatDate(adminFilterDate);
+    const worksheetData = filteredAttendance.map((item, index) => ({
+      'No': index + 1,
+      'Nama Karyawan': item.employee.name,
+      'User ID': item.employee.id,
+      'Tanggal': adminFilterDate,
+      'Clock In': item.record?.clockIn || '-',
+      'Clock Out': item.record?.clockOut || '-',
+      'Durasi': calculateDuration(item.record?.clockIn, item.record?.clockOut),
+      'Status': item.record?.clockIn 
+        ? (isLate(item.record.clockIn) ? 'Terlambat' : 'Tepat Waktu') 
+        : 'Belum Absen'
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(worksheetData);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Laporan Absensi");
+    
+    XLSX.writeFile(workbook, `Absensi_MGI_${adminFilterDate}.xlsx`);
+    showToast(`Berhasil mengekspor data tanggal ${dateLabel}`, 'success');
+  };
+
   if (!user) {
     return (
       <div className="relative min-h-screen flex items-center justify-center p-4">
@@ -201,7 +254,9 @@ export default function App() {
         >
           <div className="text-center mb-8">
             <div className="w-20 h-20 mx-auto mb-4 bg-gradient-to-br from-blue-600 to-cyan-400 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-500/20">
-              <Fingerprint className="w-10 h-10 text-white" />
+              <svg className="w-12 h-12 text-white" viewBox="0 0 100 100" fill="currentColor">
+                <path d="M25 75V25h15l10 15 10-15h15v50h-10V40l-15 20-15-20v35H25z" />
+              </svg>
             </div>
             <h1 className="font-orbitron text-xl font-black tracking-widest bg-gradient-to-r from-blue-300 to-cyan-400 bg-clip-text text-transparent">
               CV MULTIGEMILANG INDAH
@@ -269,7 +324,9 @@ export default function App() {
         <div className="p-6 border-b border-blue-500/10">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-gradient-to-br from-blue-600 to-cyan-400 rounded-xl flex items-center justify-center shadow-lg shadow-blue-500/20">
-              <Building2 className="w-6 h-6 text-white" />
+              <svg className="w-6 h-6 text-white" viewBox="0 0 100 100" fill="currentColor">
+                <path d="M25 75V25h15l10 15 10-15h15v50h-10V40l-15 20-15-20v35H25z" />
+              </svg>
             </div>
             <div>
               <h2 className="font-orbitron text-[10px] font-black text-blue-300 leading-tight tracking-wider">MULTIGEMILANG<br/>INDAH</h2>
@@ -286,6 +343,7 @@ export default function App() {
             <p className="font-bold text-sm truncate">{user.name}</p>
             <span className={cn(
               "text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider",
+              user.role === 'Superadmin' ? "bg-indigo-500/10 text-indigo-400" :
               user.role === 'Admin' ? "bg-amber-500/10 text-amber-400" : "bg-blue-500/10 text-blue-400"
             )}>
               {user.role}
@@ -306,7 +364,7 @@ export default function App() {
             active={activePanel === 'history'} 
             onClick={() => { setActivePanel('history'); setIsSidebarOpen(false); }} 
           />
-          {user.role === 'Admin' && (
+          {(user.role === 'Admin' || user.role === 'Superadmin') && (
             <NavItem 
               icon={<Users />} 
               label="Panel Admin" 
@@ -541,25 +599,94 @@ export default function App() {
                 <div className="space-y-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <h3 className="font-black text-lg flex items-center gap-2">
-                      <Search className="text-blue-400" /> Semua Record
+                      <Search className="text-blue-400" /> Semua Record ({formatDate(adminFilterDate)})
                     </h3>
                     <div className="flex flex-wrap items-center gap-3">
-                      <select className="input-field py-2 pl-4 w-auto min-w-[180px]">
-                        <option>Semua Karyawan</option>
-                        {EMPLOYEES.map(e => <option key={e.id}>{e.name}</option>)}
+                      <button 
+                        onClick={handleExportExcel}
+                        className="btn-primary py-2 px-4 text-xs flex items-center gap-2 bg-gradient-to-br from-emerald-600 to-teal-500"
+                      >
+                        <Download className="w-4 h-4" /> Export Excel
+                      </button>
+                      <select 
+                        value={adminFilterEmployeeId}
+                        onChange={(e) => setAdminFilterEmployeeId(e.target.value)}
+                        className="input-field py-2 pl-4 w-auto min-w-[180px]"
+                      >
+                        <option value="all">Semua Karyawan</option>
+                        {EMPLOYEES.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
                       </select>
-                      <input type="date" className="input-field py-2 pl-4 w-auto" />
-                      <button className="btn-primary py-2 px-4 text-xs">Filter</button>
+                      <input 
+                        type="date" 
+                        value={adminFilterDate}
+                        onChange={(e) => setAdminFilterDate(e.target.value)}
+                        className="input-field py-2 pl-4 w-auto" 
+                      />
+                      <button 
+                        onClick={() => { setAdminFilterDate(getTodayStr()); setAdminFilterEmployeeId('all'); }}
+                        className="p-2 glass rounded-lg text-slate-400 hover:text-white transition-colors"
+                        title="Reset Filter"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
                   
                   <div className="glass rounded-3xl overflow-hidden">
-                    <div className="p-20 text-center text-slate-500">
-                      <div className="flex flex-col items-center gap-4">
-                        <Users className="w-12 h-12 opacity-20" />
-                        <p className="font-bold text-sm">Panel Admin sedang dalam pengembangan</p>
-                        <p className="text-[11px] uppercase tracking-widest">Data real-time akan muncul di sini</p>
-                      </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-blue-500/5">
+                            <th className="p-5 text-[10px] font-black text-slate-500 uppercase tracking-widest border-b border-blue-500/10">No</th>
+                            <th className="p-5 text-[10px] font-black text-slate-500 uppercase tracking-widest border-b border-blue-500/10">Karyawan</th>
+                            <th className="p-5 text-[10px] font-black text-slate-500 uppercase tracking-widest border-b border-blue-500/10">Clock In</th>
+                            <th className="p-5 text-[10px] font-black text-slate-500 uppercase tracking-widest border-b border-blue-500/10">Clock Out</th>
+                            <th className="p-5 text-[10px] font-black text-slate-500 uppercase tracking-widest border-b border-blue-500/10">Durasi</th>
+                            <th className="p-5 text-[10px] font-black text-slate-500 uppercase tracking-widest border-b border-blue-500/10">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredAttendance.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="p-20 text-center text-slate-500">
+                                <div className="flex flex-col items-center gap-4">
+                                  <AlertCircle className="w-12 h-12 opacity-20" />
+                                  <p className="font-bold text-sm">Tidak ada data untuk filter ini</p>
+                                </div>
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredAttendance.map((item, i) => (
+                              <tr key={item.employee.id} className="hover:bg-blue-500/5 transition-colors group">
+                                <td className="p-5 text-sm font-bold text-slate-500">{i + 1}</td>
+                                <td className="p-5">
+                                  <div className="flex items-center gap-3">
+                                    <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center text-white font-black text-[10px]", item.employee.colorClass)}>
+                                      {item.employee.initials}
+                                    </div>
+                                    <div>
+                                      <p className="text-sm font-bold">{item.employee.name}</p>
+                                      <p className="text-[10px] text-slate-500 font-bold">{item.employee.id}</p>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="p-5 text-sm font-orbitron text-blue-300">{item.record?.clockIn || '-'}</td>
+                                <td className="p-5 text-sm font-orbitron text-blue-300">{item.record?.clockOut || '-'}</td>
+                                <td className="p-5 text-sm font-bold text-slate-400">
+                                  {calculateDuration(item.record?.clockIn, item.record?.clockOut)}
+                                </td>
+                                <td className="p-5">
+                                  {item.record ? (
+                                    <StatusTag record={item.record} />
+                                  ) : (
+                                    <span className="bg-amber-500/10 text-amber-400 text-[9px] font-black px-2 py-1 rounded uppercase tracking-wider">Belum Absen</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 </div>
@@ -696,7 +823,16 @@ const AdminEmployeeCard = ({ employee }: AdminEmployeeCardProps) => {
           {employee.initials}
         </div>
         <div>
-          <h4 className="font-bold text-sm">{employee.name}</h4>
+          <div className="flex items-center gap-2">
+            <h4 className="font-bold text-sm">{employee.name}</h4>
+            <span className={cn(
+              "text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider",
+              employee.role === 'Superadmin' ? "bg-indigo-500/10 text-indigo-400" :
+              employee.role === 'Admin' ? "bg-amber-500/10 text-amber-400" : "bg-blue-500/10 text-blue-400"
+            )}>
+              {employee.role}
+            </span>
+          </div>
           <div className="flex items-center gap-2 mt-1">
             <span className="text-[10px] text-slate-500 font-bold">{employee.id}</span>
             <div className="w-1 h-1 rounded-full bg-slate-700" />
